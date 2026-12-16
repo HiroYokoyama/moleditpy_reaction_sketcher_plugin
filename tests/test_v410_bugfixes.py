@@ -1,5 +1,5 @@
 """
-tests/test_v402_bugfixes.py -- regression tests for the 4.0.2 fixes.
+tests/test_v410_bugfixes.py -- regression tests for the 4.1.0 fixes.
 
 Each test pins observable state (what the undo stack, an item or a dialog ends
 up holding), because the Qt stubs accept any call and would let a test that
