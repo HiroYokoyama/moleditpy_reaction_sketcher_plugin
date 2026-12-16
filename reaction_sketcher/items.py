@@ -75,6 +75,16 @@ def get_main_window(scene):
     return win
 
 
+def _record_undo_step(item, what):
+    """Push an undo state for a change made from an item's own context menu."""
+    mw = get_main_window(item.scene())
+    try:
+        if mw is not None:
+            mw.edit_actions_manager.push_undo_state()
+    except (RuntimeError, AttributeError) as e:
+        logging.warning("%s: recording the undo step failed: %s", what, e)
+
+
 class ReactionHandle(QGraphicsItem):
     """A square handle for adjusting item geometry."""
 
@@ -235,7 +245,7 @@ class ReactionArrowItem(QGraphicsItem):
         angle = line.angle()
         if self.head_style == "harpoon":
             # Harpoon: barb side depends on head_side
-            draw_angle = self.head_angle if self.head_side >= 0 else -self.head_angle
+            draw_angle = self._harpoon_draw_angle()
             h_pos = QLineF.fromPolar(self.head_size, angle + 180 + draw_angle).p2()
             self.h_head.setPos(self.end_p + h_pos)
         else:
@@ -249,6 +259,19 @@ class ReactionArrowItem(QGraphicsItem):
         c_pos = QLineF.fromPolar(self.head_size * self.head_concavity, angle + 180).p2()
         self.h_concavity.setPos(self.end_p + c_pos)
         self.update_handle_visibility()
+
+    def _harpoon_draw_angle(self):
+        """Signed barb angle of a harpoon head for the current head_side."""
+        return self.head_angle if self.head_side >= 0 else -self.head_angle
+
+    def _concavity_from_handle(self, handle):
+        """Set head_concavity from the concavity handle's distance behind the tip."""
+        angle = QLineF(self.start_p, self.end_p).angle()
+        vec = handle.pos() - self.end_p
+        back_vec = QLineF.fromPolar(1.0, angle + 180).p2()
+        dp = vec.x() * back_vec.x() + vec.y() * back_vec.y()
+        if self.head_size > 0:
+            self.head_concavity = max(0.1, min(1.0, dp / self.head_size))
 
     def on_handle_moved(self, handle):
         if self._initializing:
@@ -314,13 +337,7 @@ class ReactionArrowItem(QGraphicsItem):
             self.head_side = -self.head_side
             self.sync_handles()
             self.update()
-            scene = self.scene()
-            if scene and hasattr(scene, "push_undo"):
-                scene.push_undo()
-            elif scene and scene.views():
-                win = scene.views()[0].window()
-                if hasattr(win, "push_undo_state"):
-                    win.push_undo_state()
+            _record_undo_step(self, "Flipping the harpoon barb")
 
     def set_end_pos(self, pos):
         self.prepareGeometryChange()
@@ -741,6 +758,11 @@ class ReactionMinusItem(QGraphicsItem):
 
 
 class ReactionResonanceArrowItem(ReactionArrowItem):
+    def _harpoon_draw_angle(self):
+        # Inverted from the base class so that the default head_side (-1)
+        # keeps the side resonance harpoons have always been drawn on.
+        return -self.head_angle if self.head_side >= 0 else self.head_angle
+
     def paint(self, painter, option, widget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         if option.state & QStyle.StateFlag.State_Selected:
@@ -801,9 +823,8 @@ class ReactionResonanceArrowItem(ReactionArrowItem):
             mid_back_end = QLineF.fromPolar(
                 head_len * math.cos(math.radians(head_angle)), angle + 180
             ).p2()
-            draw_angle_end = (
-                head_angle if self.head_side >= 0 else -self.head_side * head_angle
-            )  # Use head_side for end head
+            # Same side convention as sync_handles places the head handle on.
+            draw_angle_end = self._harpoon_draw_angle()
             h_pos1 = QLineF.fromPolar(head_len, angle + 180 + draw_angle_end).p2()
             painter.drawPolygon(
                 QPolygonF([self.end_p, self.end_p + h_pos1, self.end_p + mid_back_end])
@@ -813,9 +834,7 @@ class ReactionResonanceArrowItem(ReactionArrowItem):
             mid_back_start = QLineF.fromPolar(
                 head_len * math.cos(math.radians(head_angle)), angle
             ).p2()
-            draw_angle_start = (
-                head_angle if self.head_side >= 0 else -self.head_side * head_angle
-            )  # Use head_side for start head
+            draw_angle_start = draw_angle_end
             h_pos3 = QLineF.fromPolar(head_len, angle + draw_angle_start).p2()
             painter.drawPolygon(
                 QPolygonF(
@@ -914,6 +933,9 @@ class ReactionEquilibriumArrowItem(ReactionArrowItem):
         self.head_size = 25.0
         self.head_style = "harpoon"
         self.head_side = 1  # Barb side: 1=Outward, -1=Inward
+        self._initializing = True
+        self.sync_handles()
+        self._initializing = False
 
     def paint(self, painter, option, widget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -1299,6 +1321,8 @@ class ReactionRetroArrowItem(ReactionArrowItem):
             if diff > 180:
                 diff -= 360
             self.head_angle = max(5, min(80, abs(diff)))
+        elif handle.handle_type == "concavity":
+            self._concavity_from_handle(handle)
         self.sync_handles()
         self.update()
 
@@ -1337,12 +1361,12 @@ class ReactionNoArrowItem(ReactionArrowItem):
         angle = line.angle()
         slash_len = self.cross_size
 
-        pen = QPen(Qt.GlobalColor.black, self.pen_width + 1)
+        pen = QPen(self.pen_color, self.pen_width + 1)
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         painter.setPen(pen)
 
         if self.negation_style == "slash":
-            # Single black slash
+            # Single slash
             l_slash = QLineF.fromPolar(slash_len, angle + 90 + 20)
             painter.drawLine(mid + l_slash.p2(), mid - l_slash.p2())
         elif self.negation_style == "double_slash":
@@ -1587,9 +1611,7 @@ class ReactionCurvedArrowItem(ReactionArrowItem):
             self.head_side = -self.head_side
             self.sync_handles()
             self.update()
-            scene = self.scene()
-            if scene and hasattr(scene, "push_undo"):
-                scene.push_undo()
+            _record_undo_step(self, "Flipping the fish-hook side")
 
     def get_control_point(self):
         if self.control_p is not None:
@@ -1981,64 +2003,73 @@ class ReactionBracketItem(QGraphicsItem):
         return super().itemChange(change, value)
 
     def boundingRect(self):
-        # Reduced padding from 10 to 2
-        return self.rect.normalized().adjusted(-2, -2, 2, 2)
+        # Covers the selection highlight (pen + 8), the curly brace's 5 px
+        # point and the 24 px hit stroke from shape().
+        pad = max(12.0, self.pen_width / 2 + 9)
+        return self.rect.normalized().adjusted(-pad, -pad, pad, pad)
+
+    def _bracket_sides(self):
+        """Return (base type, draw left side, draw right side) for bracket_type."""
+        if "_left" in self.bracket_type:
+            return self.bracket_type.replace("_left", ""), True, False
+        if "_right" in self.bracket_type:
+            return self.bracket_type.replace("_right", ""), False, True
+        return self.bracket_type, True, True
 
     def shape(self):
         path = QPainterPath()
         r = self.rect.normalized()
+        base_type, draw_left, draw_right = self._bracket_sides()
 
-        if self.bracket_type == "round":
+        if base_type == "round":
             bw = min(r.width() / 2, 20)
             # Use arcMoveTo + arcTo for disjoint arcs in shape path
-            path.arcMoveTo(QRectF(r.left(), r.top(), bw, r.height()), 90)
-            path.arcTo(QRectF(r.left(), r.top(), bw, r.height()), 90, 180)  # Left
+            if draw_left:
+                left_rect = QRectF(r.left(), r.top(), bw, r.height())
+                path.arcMoveTo(left_rect, 90)
+                path.arcTo(left_rect, 90, 180)
+            if draw_right:
+                right_rect = QRectF(r.right() - bw, r.top(), bw, r.height())
+                path.arcMoveTo(right_rect, -90)
+                path.arcTo(right_rect, -90, 180)
 
-            path.arcMoveTo(QRectF(r.right() - bw, r.top(), bw, r.height()), -90)
-            path.arcTo(
-                QRectF(r.right() - bw, r.top(), bw, r.height()), -90, 180
-            )  # Right
-
-        elif self.bracket_type == "curly":
+        elif base_type == "curly":
             bw = 15
             x, y, w, h = r.x(), r.y(), r.width(), r.height()
-
-            # Left {
-            p_l = QPainterPath()
-            p_l.moveTo(x + bw, y)
-            p_l.quadTo(x, y, x, y + h * 0.25)
-            p_l.lineTo(x, y + h * 0.5 - 5)
-            p_l.lineTo(x - 5, y + h * 0.5)
-            p_l.lineTo(x, y + h * 0.5 + 5)
-            p_l.lineTo(x, y + h * 0.75)
-            p_l.quadTo(x, y + h, x + bw, y + h)
-            path.addPath(p_l)
-
-            # Right }
-            p_r = QPainterPath()
-            rx = x + w
-            p_r.moveTo(rx - bw, y)
-            p_r.quadTo(rx, y, rx, y + h * 0.25)
-            p_r.lineTo(rx, y + h * 0.5 - 5)
-            p_r.lineTo(rx + 5, y + h * 0.5)
-            p_r.lineTo(rx, y + h * 0.5 + 5)
-            p_r.lineTo(rx, y + h * 0.75)
-            p_r.quadTo(rx, y + h, rx - bw, y + h)
-            path.addPath(p_r)
+            if draw_left:
+                p_l = QPainterPath()
+                p_l.moveTo(x + bw, y)
+                p_l.quadTo(x, y, x, y + h * 0.25)
+                p_l.lineTo(x, y + h * 0.5 - 5)
+                p_l.lineTo(x - 5, y + h * 0.5)
+                p_l.lineTo(x, y + h * 0.5 + 5)
+                p_l.lineTo(x, y + h * 0.75)
+                p_l.quadTo(x, y + h, x + bw, y + h)
+                path.addPath(p_l)
+            if draw_right:
+                p_r = QPainterPath()
+                rx = x + w
+                p_r.moveTo(rx - bw, y)
+                p_r.quadTo(rx, y, rx, y + h * 0.25)
+                p_r.lineTo(rx, y + h * 0.5 - 5)
+                p_r.lineTo(rx + 5, y + h * 0.5)
+                p_r.lineTo(rx, y + h * 0.5 + 5)
+                p_r.lineTo(rx, y + h * 0.75)
+                p_r.quadTo(rx, y + h, rx - bw, y + h)
+                path.addPath(p_r)
 
         else:  # Square
             bw = 8
-            # Left
-            path.moveTo(r.topLeft() + QPointF(bw, 0))
-            path.lineTo(r.topLeft())
-            path.lineTo(r.bottomLeft())
-            path.lineTo(r.bottomLeft() + QPointF(bw, 0))
-
-            # Right
-            path.moveTo(r.topRight() - QPointF(bw, 0))
-            path.lineTo(r.topRight())
-            path.lineTo(r.bottomRight())
-            path.lineTo(r.bottomRight() - QPointF(bw, 0))
+            if draw_left:
+                path.moveTo(r.topLeft() + QPointF(bw, 0))
+                path.lineTo(r.topLeft())
+                path.lineTo(r.bottomLeft())
+                path.lineTo(r.bottomLeft() + QPointF(bw, 0))
+            if draw_right:
+                path.moveTo(r.topRight() - QPointF(bw, 0))
+                path.lineTo(r.topRight())
+                path.lineTo(r.bottomRight())
+                path.lineTo(r.bottomRight() - QPointF(bw, 0))
 
         # Create a stroke path for detection
         from PySide6.QtGui import QPainterPathStroker
@@ -2063,17 +2094,7 @@ class ReactionBracketItem(QGraphicsItem):
             painter.setPen(QPen(highlight_color, self.pen_width + 8))
             # Draw a soft highlight rect too? No, stay on the lines.
 
-        # Check if single-sided
-        draw_left = True
-        draw_right = True
-        bracket_base_type = self.bracket_type
-
-        if "_left" in self.bracket_type:
-            draw_right = False
-            bracket_base_type = self.bracket_type.replace("_left", "")
-        elif "_right" in self.bracket_type:
-            draw_left = False
-            bracket_base_type = self.bracket_type.replace("_right", "")
+        bracket_base_type, draw_left, draw_right = self._bracket_sides()
 
         if bracket_base_type == "round":
             # Round Brackets (Parentheses)
@@ -2693,8 +2714,17 @@ class ReactionTextItem(QGraphicsTextItem):
         # placeholder (created via the Text tool but never edited — e.g. the
         # user pressed Esc immediately). Both should not leave a stray label.
         if not self.toPlainText().strip() or getattr(self, "_fresh_placeholder", False):
+            was_placeholder = getattr(self, "_fresh_placeholder", False)
             if self.scene():
                 self.scene().removeItem(self)
+            # Emptying an existing label deletes it, which Undo should restore.
+            if not was_placeholder and mw:
+                try:
+                    mw.edit_actions_manager.push_undo_state()
+                except (RuntimeError, AttributeError) as e:
+                    logging.warning(
+                        "Recording the removal of an emptied text label failed: %s", e
+                    )
             return
 
         # Clear selection to avoid confusion
@@ -3026,16 +3056,17 @@ class ReactionGroupOverlay(QGraphicsItem):
                     # Generic approach: Use duck typing for `scale_by(origin, factor)` if exists,
                     # else manual property updates.
 
+                    # origin is in scene coordinates while start_p, end_p,
+                    # control_p and rect are local to item.pos(), so scale
+                    # the position about origin and the local geometry about
+                    # the item's own origin.
                     if hasattr(item, "start_p") and hasattr(item, "end_p"):
-                        item.start_p = origin + (item.start_p - origin) * scale
-                        item.end_p = origin + (item.end_p - origin) * scale
-                        if hasattr(item, "control_p") and item.control_p:
-                            # control_p is local? No, standard ArrowItem uses local coords?
-                            # ReactionCurvedArrowItem: control_p is Scene or Local?
-                            # Looking at code: `cp = self.get_control_point()` returns scene/item coords.
-                            # It stores `self.control_p` which seems to be absolute based on `mouseMove` logic.
-                            # Let's assume absolute for now based on handle setPos.
-                            item.control_p = origin + (item.control_p - origin) * scale
+                        item.prepareGeometryChange()
+                        item.setPos(origin + (item.pos() - origin) * scale)
+                        item.start_p = item.start_p * scale
+                        item.end_p = item.end_p * scale
+                        if getattr(item, "control_p", None) is not None:
+                            item.control_p = item.control_p * scale
 
                         if hasattr(item, "head_size"):
                             item.head_size *= scale
@@ -3043,8 +3074,6 @@ class ReactionGroupOverlay(QGraphicsItem):
                         item.sync_handles()
                         item.update()
 
-                    elif hasattr(item, "setBox"):  # Future proofing
-                        pass
                     elif isinstance(item, QGraphicsTextItem):
                         # Text scaling: Update pos and Font size
                         item.setPos(origin + (item.pos() - origin) * scale)
@@ -3056,28 +3085,15 @@ class ReactionGroupOverlay(QGraphicsItem):
                         item.setFont(f)
 
                     elif hasattr(item, "rect"):  # Bracket, Circle
-                        # Rect based
                         curr_r = item.rect
-                        # TopLeft moves
-                        origin + (item.mapToScene(curr_r.topLeft()) - origin) * scale
-                        new_br = (
-                            origin
-                            + (item.mapToScene(curr_r.bottomRight()) - origin) * scale
+                        item.prepareGeometryChange()
+                        item.setPos(origin + (item.pos() - origin) * scale)
+                        item.rect = QRectF(
+                            curr_r.x() * scale,
+                            curr_r.y() * scale,
+                            curr_r.width() * scale,
+                            curr_r.height() * scale,
                         )
-
-                        # Map back to item local if item pos didn't change?
-                        # Usually these items are at setPos(start_pos) and rect is local?
-                        # Items.py: `ReactionBracketItem`: `self.rect = QRectF(QPointF(0, 0), self.mapFromScene(end_pos))`
-                        # It seems `start_pos` is item pos.
-
-                        # Safest: Update item.setPos and item geometry props (width/height)
-                        new_pos = origin + (item.pos() - origin) * scale
-                        item.setPos(new_pos)
-
-                        # Scale dimensions
-                        new_w = curr_r.width() * scale
-                        new_h = curr_r.height() * scale
-                        item.rect = QRectF(0, 0, new_w, new_h)
                         item.sync_handles()
                         item.update()
 

@@ -21,6 +21,8 @@ import json
 import os
 import logging
 
+from .utils import write_json_atomic
+
 SETTINGS_FILE = os.path.join(os.path.dirname(__file__), "settings.json")
 
 
@@ -304,7 +306,7 @@ class AdvancedSettingsDialog(QDialog):
         return vals
 
     def set_ui_values(self, vals):
-        """Updates UI from a dict."""
+        """Update the dialog's fields from a dict; the item changes only on OK/Apply."""
         if "color" in vals:
             self.current_color = QColor(vals["color"])
             self.update_color_button()
@@ -314,36 +316,20 @@ class AdvancedSettingsDialog(QDialog):
             self.head_size_spin.setValue(float(vals["head_size"]))
         if "head_angle" in vals and getattr(self, "head_angle_spin", None) is not None:
             self.head_angle_spin.setValue(float(vals["head_angle"]))
-        if "head_concavity" in vals and hasattr(self.item, "head_concavity"):
-            self.item.head_concavity = float(vals["head_concavity"])
         if (
             "head_concavity" in vals
             and getattr(self, "concavity_spin", None) is not None
         ):
             self.concavity_spin.setValue(float(vals["head_concavity"]))
-        if "curvature" in vals and hasattr(self.item, "curvature"):
-            self.item.curvature = float(vals["curvature"])
-            if getattr(self.item, "control_p", None) is not None:
-                # get_control_point() prefers a dragged control point, so the
-                # new curvature would be ignored.
-                self.item.control_p = None
-                if hasattr(self.item, "sync_handles"):
-                    self.item.sync_handles()
         if "curvature" in vals and getattr(self, "curvature_spin", None) is not None:
             self.curvature_spin.setValue(float(vals["curvature"]))
-        if "double_arrow_offset" in vals and hasattr(self.item, "double_arrow_offset"):
-            self.item.double_arrow_offset = float(vals["double_arrow_offset"])
         if (
             "double_arrow_offset" in vals
             and getattr(self, "spacing_spin", None) is not None
         ):
             self.spacing_spin.setValue(float(vals["double_arrow_offset"]))
-        if "cross_size" in vals and hasattr(self.item, "cross_size"):
-            self.item.cross_size = float(vals["cross_size"])
         if "cross_size" in vals and getattr(self, "cross_size_spin", None) is not None:
             self.cross_size_spin.setValue(float(vals["cross_size"]))
-        if "bracket_type" in vals and hasattr(self.item, "bracket_type"):
-            self.item.bracket_type = vals["bracket_type"]
         if "bracket_type" in vals and getattr(self, "bracket_combo", None) is not None:
             self.bracket_combo.setCurrentText(vals["bracket_type"])
         if "head_style" in vals and getattr(self, "head_style_combo", None) is not None:
@@ -352,14 +338,10 @@ class AdvancedSettingsDialog(QDialog):
         #      self.item.head_at = vals["head_at"]
         # if "head_at" in vals and hasattr(self, "head_at_combo"):
         #      self.head_at_combo.setCurrentText(vals["head_at"])
-        if "head_side" in vals and hasattr(self.item, "head_side"):
-            self.item.head_side = int(vals["head_side"])
         if "head_side" in vals and getattr(self, "head_side_combo", None) is not None:
             self.head_side_combo.setCurrentText(
                 "Up" if int(vals["head_side"]) < 0 else "Down"
             )
-        if "size" in vals and hasattr(self.item, "size"):
-            self.item.size = float(vals["size"])
         if "size" in vals and getattr(self, "item_size_spin", None) is not None:
             self.item_size_spin.setValue(float(vals["size"]))
         if "rect_width" in vals and getattr(self, "rect_w_spin", None) is not None:
@@ -380,7 +362,9 @@ class AdvancedSettingsDialog(QDialog):
                     all_templates = data.get("templates", {})
                     self.templates = all_templates
             except (OSError, ValueError) as _e:
-                logging.warning("silenced: %s", _e)
+                logging.warning(
+                    "Reading the templates from %s failed: %s", SETTINGS_FILE, _e
+                )
 
         self.default_key = f"Default_{self.item_kind}"
 
@@ -510,10 +494,14 @@ class AdvancedSettingsDialog(QDialog):
         # Write to file
         data = {"templates": to_save}
         try:
-            with open(SETTINGS_FILE, "w") as f:
-                json.dump(data, f, indent=2)
-        except (OSError, TypeError) as e:
-            logging.warning("silenced: %s", e)
+            write_json_atomic(SETTINGS_FILE, data)
+        except (OSError, TypeError, ValueError) as e:
+            logging.warning("Saving the templates to %s failed: %s", SETTINGS_FILE, e)
+            QMessageBox.warning(
+                self,
+                "Templates",
+                f"The templates could not be saved to {SETTINGS_FILE}:\n{e}",
+            )
 
     def get_settings(self):
         vals = self.get_current_values()

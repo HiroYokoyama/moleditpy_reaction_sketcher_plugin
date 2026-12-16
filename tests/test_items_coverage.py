@@ -359,28 +359,7 @@ class TestReactionArrowItem:
         item.contextMenuEvent(event)
         # menu.exec should never be reached for non-harpoon styles
 
-    def test_context_menu_harpoon_flip_pushes_undo_via_scene_push_undo(
-        self, monkeypatch
-    ):
-        import PySide6.QtWidgets as qtw
-
-        item = ReactionArrowItem(S, E)
-        item.head_style = "harpoon"
-        item.head_side = 1
-        fake_action = MagicMock()
-        fake_menu = MagicMock()
-        fake_menu.addAction.return_value = fake_action
-        fake_menu.exec.return_value = fake_action
-        monkeypatch.setattr(qtw, "QMenu", MagicMock(return_value=fake_menu))
-        scene = MagicMock()  # has push_undo (auto-attr)
-        item.scene = lambda: scene
-        item.contextMenuEvent(MagicMock())
-        assert item.head_side == -1
-        assert scene.push_undo.called
-
-    def test_context_menu_harpoon_flip_falls_back_to_window_push_undo_state(
-        self, monkeypatch
-    ):
+    def test_context_menu_harpoon_flip_pushes_undo_state(self, monkeypatch):
         import PySide6.QtWidgets as qtw
 
         item = ReactionArrowItem(S, E)
@@ -395,7 +374,7 @@ class TestReactionArrowItem:
         item.scene = lambda: _SceneNoPushUndo(mw)
         item.contextMenuEvent(MagicMock())
         assert item.head_side == -1
-        assert mw.push_undo_state.called
+        assert mw.edit_actions_manager.push_undo_state.call_count == 1
 
     def test_set_end_pos_and_set_rect_size(self):
         item = ReactionArrowItem(S, E)
@@ -728,11 +707,11 @@ class TestReactionCurvedArrowItem:
         fake_menu.addAction.return_value = fake_action
         fake_menu.exec.return_value = fake_action
         monkeypatch.setattr(qtw, "QMenu", MagicMock(return_value=fake_menu))
-        scene = MagicMock()
-        item.scene = lambda: scene
+        mw = MagicMock()
+        item.scene = lambda: _SceneNoPushUndo(mw)
         item.contextMenuEvent(MagicMock())
         assert item.head_side == -1
-        assert scene.push_undo.called
+        assert mw.edit_actions_manager.push_undo_state.call_count == 1
 
     def test_context_menu_non_fish_hook_returns_without_flip(self):
         item = ReactionCurvedArrowItem(S, E, is_fish_hook=False)
@@ -1256,6 +1235,16 @@ class _ArrowLikeItem:
         self.head_size = 10.0
         self.sync_calls = 0
         self.update_calls = 0
+        self._pos = QPointF(5, 5)
+
+    def pos(self):
+        return self._pos
+
+    def setPos(self, p):
+        self._pos = p
+
+    def prepareGeometryChange(self):
+        pass
 
     def scene(self):
         return None
@@ -1283,10 +1272,15 @@ class _RectLikeItem:
         self.rect = MagicMock()
         self.rect.width.return_value = 20.0
         self.rect.height.return_value = 20.0
+        self.rect.x.return_value = 0.0
+        self.rect.y.return_value = 0.0
         self.rect.topLeft.return_value = QPointF(0, 0)
         self.rect.bottomRight.return_value = QPointF(20, 20)
         self.sync_calls = 0
         self.update_calls = 0
+
+    def prepareGeometryChange(self):
+        pass
 
     def pos(self):
         return self._pos
@@ -1367,7 +1361,12 @@ class TestReactionGroupOverlay:
         overlay.h_scale.setPos(QPointF(20, 20))
         overlay.on_handle_moved(overlay.h_scale)
         assert arrow.sync_calls >= 1
-        assert arrow.end_p.x() != 10 or arrow.head_size != 10.0
+        # Scaled x2 about the scene origin: the local points scale and the
+        # item position moves, so the scene end point (15, 5) lands at (30, 10).
+        assert (arrow.pos().x(), arrow.pos().y()) == (10, 10)
+        assert (arrow.end_p.x(), arrow.end_p.y()) == (20, 0)
+        assert (arrow.control_p.x(), arrow.control_p.y()) == (10, 10)
+        assert arrow.head_size == 20.0
 
     def test_on_handle_moved_scale_text_like(self):
         text_item = ReactionTextItem("A", QPointF(5, 5))
@@ -1380,9 +1379,13 @@ class TestReactionGroupOverlay:
         rect_item = _RectLikeItem()
         overlay = ReactionGroupOverlay([rect_item])
         overlay._rect = items_mod.QRectF(0, 0, 20, 20)
+        rect_item.setPos(QPointF(2, 2))
         overlay.h_scale.setPos(QPointF(40, 40))
         overlay.on_handle_moved(overlay.h_scale)
         assert rect_item.sync_calls >= 1
+        assert (rect_item.pos().x(), rect_item.pos().y()) == (4, 4)
+        assert rect_item.rect.width() == 40
+        assert rect_item.rect.height() == 40
 
     def test_on_handle_moved_scale_freehand_like(self):
         fh = _FreehandLikeItem()

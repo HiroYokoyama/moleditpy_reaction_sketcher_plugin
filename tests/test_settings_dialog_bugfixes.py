@@ -105,21 +105,24 @@ class TestSetUiValuesSyncsSpinBoxes:
     def test_head_concavity_updates_spin_box(self):
         fake_self = FakeSelf(FakeCurvedArrowItem())
         _SET_UI_VALUES(fake_self, {"head_concavity": 0.9})
-        assert fake_self.item.head_concavity == 0.9
+        # Loading only fills the form; OK/Apply changes the item.
+        assert fake_self.item.head_concavity == 0.5
         assert fake_self.concavity_spin.value() == 0.9
         assert fake_self.concavity_spin.set_calls == [0.9]
 
     def test_curvature_updates_spin_box(self):
         fake_self = FakeSelf(FakeCurvedArrowItem())
         _SET_UI_VALUES(fake_self, {"curvature": 1.2})
-        assert fake_self.item.curvature == 1.2
+        # Loading only fills the form; OK/Apply changes the item.
+        assert fake_self.item.curvature == 0.4
         assert fake_self.curvature_spin.value() == 1.2
         assert fake_self.curvature_spin.set_calls == [1.2]
 
     def test_double_arrow_offset_updates_spin_box(self):
         fake_self = FakeSelf(FakeCurvedArrowItem())
         _SET_UI_VALUES(fake_self, {"double_arrow_offset": 15.5})
-        assert fake_self.item.double_arrow_offset == 15.5
+        # Loading only fills the form; OK/Apply changes the item.
+        assert fake_self.item.double_arrow_offset == 10.0
         assert fake_self.spacing_spin.value() == 15.5
         assert fake_self.spacing_spin.set_calls == [15.5]
 
@@ -147,13 +150,17 @@ class TestCurvatureBeatsADraggedControlPoint:
     arrow whose control handle had been dragged.
     """
 
-    def test_setting_curvature_drops_the_manual_control_point(self):
-        item = FakeCurvedArrowItem(control_p=object())
+    def test_loading_a_template_keeps_the_manual_control_point(self):
+        # Dropping the control point is apply_settings_to_selection's job, so
+        # Load followed by Cancel leaves the arrow as it was.
+        cp = object()
+        item = FakeCurvedArrowItem(control_p=cp)
         fake_self = FakeSelf(item)
         _SET_UI_VALUES(fake_self, {"curvature": 1.1})
-        assert item.curvature == 1.1
-        assert item.control_p is None
-        assert item.sync_calls == 1
+        assert item.curvature == 0.4
+        assert item.control_p is cp
+        assert item.sync_calls == 0
+        assert fake_self.curvature_spin.value() == 1.1
 
     def test_untouched_control_point_is_left_alone(self):
         item = FakeCurvedArrowItem(control_p=None)
