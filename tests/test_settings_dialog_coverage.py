@@ -460,7 +460,7 @@ class TestSetUiValues:
         assert fake_self.current_color.name() == "#ff0000"
         assert fake_self.update_color_button.called
 
-    def test_bracket_type_updates_item_and_combo(self):
+    def test_bracket_type_updates_combo_only(self):
         _ns, fn = _extract("set_ui_values")
 
         class Item:
@@ -470,7 +470,7 @@ class TestSetUiValues:
         fake_self = FakeDialogSelf(item=item)
         fake_self.bracket_combo = FakeCombo("square")
         fn(fake_self, {"bracket_type": "round_left"})
-        assert item.bracket_type == "round_left"
+        assert item.bracket_type == "square"
         assert fake_self.bracket_combo.currentText() == "round_left"
 
     def test_head_style_updates_combo_only(self):
@@ -480,7 +480,7 @@ class TestSetUiValues:
         fn(fake_self, {"head_style": "harpoon"})
         assert fake_self.head_style_combo.currentText() == "harpoon"
 
-    def test_head_side_updates_item_and_combo(self):
+    def test_head_side_updates_combo_only(self):
         _ns, fn = _extract("set_ui_values")
 
         class Item:
@@ -490,10 +490,10 @@ class TestSetUiValues:
         fake_self = FakeDialogSelf(item=item)
         fake_self.head_side_combo = FakeCombo("Up")
         fn(fake_self, {"head_side": 1})
-        assert item.head_side == 1
+        assert item.head_side == -1
         assert fake_self.head_side_combo.currentText() == "Down"
 
-    def test_size_updates_item_and_spin(self):
+    def test_size_updates_spin_only(self):
         _ns, fn = _extract("set_ui_values")
 
         class Item:
@@ -503,7 +503,7 @@ class TestSetUiValues:
         fake_self = FakeDialogSelf(item=item)
         fake_self.item_size_spin = FakeSpin(10.0)
         fn(fake_self, {"size": 40.0})
-        assert item.size == 40.0
+        assert item.size == 10.0
         assert fake_self.item_size_spin.value() == 40.0
 
     def test_rect_width_height_update_spins(self):

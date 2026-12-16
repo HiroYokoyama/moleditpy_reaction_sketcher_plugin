@@ -718,13 +718,31 @@ class TestSaveProject:
         mw.io_manager.save_project()
         assert f.exists()
 
-    def test_save_project_pmeraw(self, tmp_path):
+    def test_save_project_pmeraw_is_saved_as_pmeprj(self, tmp_path):
         mw, *_ = make_mw_with_atoms()
         apply_patches_ctx(mw)
         f = tmp_path / "proj.pmeraw"
+        f.write_bytes(b"legacy")
         mw.init_manager.current_file_path = str(f)
+        from PySide6.QtWidgets import QFileDialog
+
+        new = tmp_path / "proj.pmeprj"
+        QFileDialog.getSaveFileName.return_value = (str(new), "")
         mw.io_manager.save_project()
-        assert f.exists()
+        assert f.read_bytes() == b"legacy"
+        assert new.exists()
+
+    def test_failed_save_keeps_existing_project(self, tmp_path):
+        mw, *_ = make_mw_with_atoms()
+        apply_patches_ctx(mw)
+        f = tmp_path / "proj.pmeprj"
+        f.write_text('{"old": true}', encoding="utf-8")
+        mw.init_manager.current_file_path = str(f)
+        mw.state_manager.create_json_data = lambda: {"bad": object()}
+        mw.io_manager.save_project()
+        assert f.read_text(encoding="utf-8") == '{"old": true}'
+        assert list(tmp_path.iterdir()) == [f]
+        assert any("Error saving project" in m for m in mw._status_messages)
 
     def test_save_project_no_current_path_delegates_to_save_as(self, tmp_path):
         mw, *_ = make_mw_with_atoms()
@@ -771,7 +789,7 @@ class TestSaveProject:
         def boom(*a, **k):
             raise OSError("disk full")
 
-        monkeypatch.setattr("builtins.open", boom)
+        monkeypatch.setattr("os.replace", boom)
         mw.io_manager.save_project()
         assert any("File I/O error" in m for m in mw._status_messages)
 

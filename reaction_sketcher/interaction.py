@@ -339,6 +339,19 @@ class InteractionHandler(QObject):
                         new_item.line_style = props["line_style"]
                     if hasattr(new_item, "cross_size") and "cross_size" in props:
                         new_item.cross_size = float(props["cross_size"])
+                    if hasattr(new_item, "size") and "size" in props:
+                        new_item.size = float(props["size"])
+                    if hasattr(new_item, "head_side") and "head_side" in props:
+                        new_item.head_side = int(props["head_side"])
+                    if hasattr(new_item, "sync_handles"):
+                        # Move the handles to the new geometry without
+                        # feeding their positions back into the item.
+                        was_init = getattr(new_item, "_initializing", False)
+                        new_item._initializing = True
+                        try:
+                            new_item.sync_handles()
+                        finally:
+                            new_item._initializing = was_init
 
             self.main_window.scene.addItem(new_item)
             self.main_window.scene.clearSelection()
@@ -769,8 +782,13 @@ class InteractionHandler(QObject):
         if self.active_tool == "select" or self.active_tool is None:
             return False
 
-        if self.active_tool in ["plus", "minus", "text"]:
+        if self.active_tool in ["plus", "minus"]:
             self.context.push_undo_checkpoint()
+            return True
+        if self.active_tool == "text":
+            # The text item records its own undo step when editing ends; a
+            # checkpoint here kept the "Text" placeholder, which Redo revived
+            # after Esc had discarded it.
             return True
 
         if self.preview_item:

@@ -185,20 +185,51 @@ class ModeManager(QObject):
                                 if "line_style" in val:
                                     self.default_circle_line_style = val["line_style"]
 
-            except Exception as e:
-                # print(f"Error loading defaults: {e}")
-                logging.warning("silenced: %s", e)
+            except (OSError, ValueError, TypeError, AttributeError) as e:
+                logging.warning(
+                    "Reading the default templates from %s failed: %s",
+                    settings_file,
+                    e,
+                )
 
     def setup_shortcuts(self):
         """Setup keyboard shortcuts for grouping etc."""
         self.group_shortcut = QShortcut(QKeySequence("Ctrl+G"), self.main_window)
-        self.group_shortcut.activated.connect(self.group_selected_items)
+        self.group_shortcut.activated.connect(self._on_group_shortcut)
 
         # Store clipboard for reaction items
         self.reaction_clipboard = []
 
+        # Ctrl+U is also Underline; one shortcut serves both (two would be
+        # ambiguous to Qt and neither would fire).
         self.ungroup_shortcut = QShortcut(QKeySequence("Ctrl+U"), self.main_window)
-        self.ungroup_shortcut.activated.connect(self.ungroup_selected_items)
+        self.ungroup_shortcut.activated.connect(self._on_ungroup_shortcut)
+
+    def _editing_text_item(self):
+        """Return the reaction text item being edited, if any."""
+        from .items import ReactionTextItem
+
+        scene = getattr(self.main_window, "scene", None)
+        item = scene.focusItem() if scene is not None else None
+        if isinstance(item, ReactionTextItem) and (
+            item.textInteractionFlags() & Qt.TextInteractionFlag.TextEditorInteraction
+        ):
+            return item
+        return None
+
+    def _on_group_shortcut(self):
+        """Ctrl+G: group the selection, in Reaction Mode only."""
+        if self.is_reaction_mode:
+            self.group_selected_items()
+
+    def _on_ungroup_shortcut(self):
+        """Ctrl+U: underline while editing text, otherwise ungroup."""
+        if not self.is_reaction_mode:
+            return
+        if self._editing_text_item() is not None:
+            self.apply_text_style("underline")
+        else:
+            self.ungroup_selected_items()
 
     def _find_menu_action(self, text):
         """Find a QAction by exact text from the main menu tree."""
@@ -620,7 +651,7 @@ class ModeManager(QObject):
         f_under = QFont("Arial", 10)
         f_under.setUnderline(True)
         self.underline_action.setFont(f_under)
-        self.underline_action.setShortcut(QKeySequence("Ctrl+U"))
+        self.underline_action.setToolTip("Underline (Ctrl+U while editing text)")
         self.underline_action.triggered.connect(
             lambda: self.apply_text_style("underline")
         )
@@ -1880,31 +1911,12 @@ class ModeManager(QObject):
             act_group = menu.addAction("Group Selected Items")
 
             def group_items():
+                # Same UUID grouping as Ctrl+G; an int id here raised a
+                # TypeError against existing UUID groups and did nothing.
                 try:
-                    if self.main_window and self.main_window.scene:
-                        items = self.main_window.scene.selectedItems()
-                        if not items:
-                            return
-
-                        # Find the highest existing group_id and add 1
-                        max_group_id = 0
-                        for item in self.main_window.scene.items():
-                            if hasattr(item, "group_id") and item.group_id is not None:
-                                max_group_id = max(max_group_id, item.group_id)
-                        new_group = max_group_id + 1
-
-                        for item in items:
-                            if hasattr(item, "group_id"):
-                                item.group_id = new_group
-
-                        # Show status message
-                        self.context.show_status_message(
-                            f"Grouped {len(items)} items", 3000
-                        )
-
-                        self.main_window.edit_actions_manager.push_undo_state()
-                except Exception as _e:
-                    logging.warning("silenced: %s", _e)
+                    self.group_selected_items()
+                except (RuntimeError, AttributeError) as e:
+                    logging.warning("Grouping the selected items failed: %s", e)
 
             act_group.triggered.connect(group_items)
 
@@ -1912,26 +1924,9 @@ class ModeManager(QObject):
 
             def ungroup_items():
                 try:
-                    if self.main_window and self.main_window.scene:
-                        items = self.main_window.scene.selectedItems()
-                        if not items:
-                            return
-
-                        ungrouped_count = 0
-                        for item in items:
-                            if hasattr(item, "group_id") and item.group_id is not None:
-                                item.group_id = None
-                                ungrouped_count += 1
-
-                        # Show status message
-                        self.context.show_status_message(
-                            f"Ungrouped {ungrouped_count} items", 3000
-                        )
-
-                        if ungrouped_count > 0:
-                            self.main_window.edit_actions_manager.push_undo_state()
-                except Exception as _e:
-                    logging.warning("silenced: %s", _e)
+                    self.ungroup_selected_items()
+                except (RuntimeError, AttributeError) as e:
+                    logging.warning("Ungrouping the selected items failed: %s", e)
 
             act_ungroup.triggered.connect(ungroup_items)
             menu.addSeparator()
@@ -2042,13 +2037,13 @@ class ModeManager(QObject):
             if items:
                 target_item = items[0]
 
-        # If no item selected, we might want to configure defaults given the tool_name?
-        # But dialog requires an item to read properties from.
-        # For now, let's require selection or create a dummy item of that type.
+        # The dialog reads its fields from an item, so it needs a selection.
         if not target_item:
-            # Create dummy item for default editing?
-            # Actually, simpler to just edit selected item.
-            pass
+            if self.context:
+                self.context.show_status_message(
+                    "Select an item to open its advanced settings.", 3000
+                )
+            return
 
         if target_item:
             dlg = AdvancedSettingsDialog(self.main_window, target_item)
@@ -2069,6 +2064,8 @@ class ModeManager(QObject):
                 if self.main_window:
                     self.main_window.edit_actions_manager.push_undo_state()
                 self.sync_property_toolbar()  # Sync toolbar after applying settings
+            # A "Default" template saved in the dialog applies to new items now.
+            self.load_defaults()
 
     def apply_settings_to_selection(self, settings):
         """Apply a settings dictionary to all selected items."""
@@ -2079,6 +2076,9 @@ class ModeManager(QObject):
         try:
             # Apply settings to all selected items
             for item in self.main_window.scene.selectedItems():
+                # Size, width, head and bracket changes all move the bounds.
+                if hasattr(item, "prepareGeometryChange"):
+                    item.prepareGeometryChange()
                 if "color" in settings:
                     if hasattr(item, "pen_color"):
                         item.pen_color = QColor(settings["color"])
@@ -2097,9 +2097,11 @@ class ModeManager(QObject):
                         item.head_concavity = settings["head_concavity"]
                 if "curvature" in settings:
                     if hasattr(item, "curvature"):
+                        curvature_changed = item.curvature != settings["curvature"]
                         item.curvature = settings["curvature"]
                         if (
-                            "control_p" not in settings
+                            curvature_changed
+                            and "control_p" not in settings
                             and getattr(item, "control_p", None) is not None
                         ):
                             # A dragged control point overrides curvature, so
@@ -2245,15 +2247,26 @@ class ModeManager(QObject):
                     ):
                         new_item.head_concavity = old_state["head_concavity"]
 
-                    # Special handling for curved
-                    if isinstance(new_item, ReactionCurvedArrowItem):
-                        if "cp_x" in old_state:
-                            # Try to preserve curve?
-                            # For now, let it reset to straight-ish curve default or we can try to map it.
-                            pass
+                    # start_p/end_p are local to pos(); without these the
+                    # converted arrow lands at the scene origin.
+                    new_item.setPos(item.pos())
+                    new_item.setRotation(item.rotation())
+                    for attr in ("group_id", "double_arrow_offset"):
+                        if hasattr(item, attr) and hasattr(new_item, attr):
+                            setattr(new_item, attr, getattr(item, attr))
+                    # head_side means a different side in each straight class.
+                    if isinstance(item, ReactionCurvedArrowItem) and isinstance(
+                        new_item, ReactionCurvedArrowItem
+                    ):
+                        new_item.head_side = item.head_side
+                        new_item.curvature = item.curvature
+                        if item.control_p is not None:
+                            new_item.control_p = QPointF(item.control_p)
 
                     # Set new style
                     new_item.head_style = style
+                    if hasattr(new_item, "sync_handles"):
+                        new_item.sync_handles()
 
                     # Replace in scene
                     scene.addItem(new_item)
@@ -2294,6 +2307,7 @@ class ModeManager(QObject):
 
         for item in items:
             if isinstance(item, (ReactionPlusItem, ReactionMinusItem)):
+                item.prepareGeometryChange()
                 item.size = size
                 item.update()
         if items:
@@ -2562,6 +2576,16 @@ class ModeManager(QObject):
             except Exception as _e:
                 logging.warning("silenced: %s", _e)
 
+        # The copy action calls a patched method, so it leaves with the patches.
+        copy_action = getattr(self.main_window, "copy_2d_action", None)
+        if copy_action is not None:
+            try:
+                # A deleted QAction detaches itself from the window.
+                copy_action.deleteLater()
+            except RuntimeError as e:
+                logging.warning("Removing the Copy 2D Image action failed: %s", e)
+            self.main_window.copy_2d_action = None
+
         # Unapply patches (restore original behavior)
         self.disconnect_signals()
         revert_all_patches()
@@ -2628,11 +2652,11 @@ class ModeManager(QObject):
             return
 
         new_group = str(uuid.uuid4())
-        self.main_window.edit_actions_manager.push_undo_state()
         for item in groupable:
             item.group_id = new_group
             item.is_group_selected = True
             item.update()
+        self.main_window.edit_actions_manager.push_undo_state()
 
         # Show status message
         self.context.show_status_message(f"Grouped {len(groupable)} items", 3000)
@@ -2658,7 +2682,6 @@ class ModeManager(QObject):
         if not groupable:
             return
 
-        self.main_window.edit_actions_manager.push_undo_state()
         ungrouped_count = 0
         for item in groupable:
             if hasattr(item, "group_id") and item.group_id is not None:
@@ -2666,6 +2689,7 @@ class ModeManager(QObject):
                 ungrouped_count += 1
             item.is_group_selected = False
             item.update()
+        self.main_window.edit_actions_manager.push_undo_state()
 
         # Show status message
         if ungrouped_count > 0:
@@ -3343,8 +3367,6 @@ class ModeManager(QObject):
         if not targets:
             return
 
-        self.main_window.edit_actions_manager.push_undo_state()
-
         for item in targets:
             cursor = item.textCursor()
             fmt = cursor.charFormat()
@@ -3375,6 +3397,8 @@ class ModeManager(QObject):
                 cursor.select(QTextCursor.SelectionType.Document)
                 cursor.mergeCharFormat(fmt)
 
+        self.main_window.edit_actions_manager.push_undo_state()
+
     def apply_text_style(self, style):
         """Apply bold/italic/underline to selected text only."""
         if not self.main_window or not self.main_window.scene:
@@ -3396,8 +3420,6 @@ class ModeManager(QObject):
 
         if not targets:
             return
-
-        self.main_window.edit_actions_manager.push_undo_state()
 
         for item in targets:
             cursor = item.textCursor()
@@ -3442,6 +3464,8 @@ class ModeManager(QObject):
                 cursor.movePosition(QTextCursor.MoveOperation.End)
             item.setTextCursor(cursor)
 
+        self.main_window.edit_actions_manager.push_undo_state()
+
     def apply_chem_style(self):
         """Robust chemical formatting (Sub/Sup) for targets."""
         if not self.main_window or not self.main_window.scene:
@@ -3464,8 +3488,6 @@ class ModeManager(QObject):
 
         if not targets:
             return
-
-        self.main_window.edit_actions_manager.push_undo_state()
 
         for item in targets:
             # We work with HTML to allow complex formatting updates,
@@ -3540,6 +3562,8 @@ class ModeManager(QObject):
 
             cursor.endEditBlock()
             item.update()
+
+        self.main_window.edit_actions_manager.push_undo_state()
 
     def duplicate_items_immediate(self, items):
         """

@@ -1,4 +1,8 @@
+import json
 import logging
+import os
+import stat
+import tempfile
 
 
 def qt_is_deleted(obj):
@@ -8,6 +12,41 @@ def qt_is_deleted(obj):
     from shiboken6 import isValid
 
     return not isValid(obj)
+
+
+def write_json_atomic(file_path, data):
+    """Write JSON to a temp file beside file_path, then swap it into place."""
+    destination = os.path.realpath(file_path)
+    try:
+        existing_mode = stat.S_IMODE(os.stat(destination).st_mode)
+    except FileNotFoundError:
+        existing_mode = None
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=os.path.dirname(destination),
+            prefix=f".{os.path.basename(destination)}.",
+            suffix=".tmp",
+            delete=False,
+        ) as stream:
+            temporary_path = stream.name
+            json.dump(data, stream, indent=2, ensure_ascii=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if existing_mode is not None:
+            os.chmod(temporary_path, existing_mode)
+        os.replace(temporary_path, destination)
+        temporary_path = None
+    finally:
+        if temporary_path is not None:
+            try:
+                os.unlink(temporary_path)
+            except OSError as e:
+                logging.warning(
+                    "Removing temporary project file %s failed: %s", temporary_path, e
+                )
 
 
 def get_main_window(scene):

@@ -42,7 +42,7 @@ from .utils import load_handler_core, show_carbon_state
 import logging
 
 PLUGIN_NAME = "Reaction Sketcher"
-PLUGIN_VERSION = "4.0.1"
+PLUGIN_VERSION = "4.0.2"
 PLUGIN_AUTHOR = "HiroYokoyama"
 PLUGIN_DESCRIPTION = (
     "Adds 2D reaction drawing tools (Arrows, Plus, Text) with a dedicated toolbar."
@@ -208,7 +208,13 @@ def initialize(context):
             rs_cols = data.get("rs_colors", {})
             ac_data = rs_cols.get("atoms", {})
             for aid_str, col in ac_data.items():
-                aid = int(aid_str)
+                try:
+                    aid = int(aid_str)
+                except (TypeError, ValueError) as e:
+                    logging.warning(
+                        "Restoring the colour of atom %r failed: %s", aid_str, e
+                    )
+                    continue
                 item = context.scene.atom_items.get(aid)
                 if item:
                     item.pen_color = QColor(col)
@@ -229,7 +235,13 @@ def initialize(context):
             groups = data.get("groups", {})
             ag_data = groups.get("atoms", {})
             for aid_str, gid in ag_data.items():
-                aid = int(aid_str)
+                try:
+                    aid = int(aid_str)
+                except (TypeError, ValueError) as e:
+                    logging.warning(
+                        "Restoring the group of atom %r failed: %s", aid_str, e
+                    )
+                    continue
                 item = context.scene.atom_items.get(aid)
                 if item:
                     item.group_id = gid

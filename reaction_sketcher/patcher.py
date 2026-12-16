@@ -44,6 +44,11 @@ except ImportError:
 from .utils import is_carbon_shown, show_carbon_state, qt_is_deleted
 import logging
 
+try:
+    from moleditpy.utils.constants import UNDO_STACK_MAX_DEPTH as _UNDO_STACK_MAX_DEPTH
+except ImportError:
+    _UNDO_STACK_MAX_DEPTH = 100
+
 # Storage for original methods
 _core_originals = {}
 
@@ -759,29 +764,24 @@ def apply_core_patches(main_window, context=None):
             return False
 
         def patched_save_project(self):
-            import json as _json
-            import pickle as _pickle
+            from .utils import write_json_atomic
 
             host = self.host
             if not _has_saveable_content(host):
                 host.statusBar().showMessage("Error: Nothing to save.")
                 return
 
-            native_exts = (".pmeprj", ".pmeraw")
             cur = host.init_manager.current_file_path
-            if cur and cur.lower().endswith(native_exts):
+            if cur and cur.lower().endswith(".pmeraw"):
+                # Like the core: never write the legacy pickle back.
+                host.update_status_message(
+                    "Raw (.pmeraw) files are read-only — saving as .pmeprj instead."
+                )
+                self.save_project_as()
+                return
+            if cur and cur.lower().endswith(".pmeprj"):
                 try:
-                    if cur.lower().endswith(".pmeraw"):
-                        with open(cur, "wb") as f:
-                            _pickle.dump(host.state_manager.get_current_state(), f)
-                    else:
-                        with open(cur, "w", encoding="utf-8") as f:
-                            _json.dump(
-                                host.state_manager.create_json_data(),
-                                f,
-                                indent=2,
-                                ensure_ascii=False,
-                            )
+                    write_json_atomic(cur, host.state_manager.create_json_data())
                     host.set_has_unsaved_changes(False)
                     host.state_manager.update_window_title()
                     host.save_state_snapshot()
@@ -796,7 +796,7 @@ def apply_core_patches(main_window, context=None):
                 self.save_project_as()
 
         def patched_save_project_as(self):
-            import json as _json
+            from .utils import write_json_atomic
 
             host = self.host
             if not _has_saveable_content(host):
@@ -814,13 +814,7 @@ def apply_core_patches(main_window, context=None):
             if not file_path.lower().endswith(".pmeprj"):
                 file_path += ".pmeprj"
             try:
-                with open(file_path, "w", encoding="utf-8") as f:
-                    _json.dump(
-                        host.state_manager.create_json_data(),
-                        f,
-                        indent=2,
-                        ensure_ascii=False,
-                    )
+                write_json_atomic(file_path, host.state_manager.create_json_data())
                 host.set_has_unsaved_changes(False)
                 host.set_current_file_path(file_path)
                 host.update_window_title()
@@ -1695,6 +1689,41 @@ def apply_core_patches(main_window, context=None):
 
     patch_core(MainWindowAppState, "get_current_state", patched_get_current_state)
 
+    def patched_check_unsaved_changes(self):
+        # The core treats a document with no atoms as empty and discards it on
+        # New/Open without asking, which loses a sketch of arrows and text.
+        has_atoms = bool(getattr(self.data, "atoms", None))
+        has_3d = getattr(self.host.view_3d_manager, "current_mol", None) is not None
+        scene = getattr(self.host, "scene", None)
+        has_rs_items = scene is not None and any(
+            hasattr(it, "create_json_data") for it in scene.items()
+        )
+        if not self.has_unsaved_changes or has_atoms or has_3d or not has_rs_items:
+            return _core_originals[(MainWindowAppState, "check_unsaved_changes")](self)
+
+        reply = QMessageBox.question(
+            self.host,
+            "Unsaved Changes",
+            "You have unsaved changes. Do you want to save them?",
+            QMessageBox.StandardButton.Yes
+            | QMessageBox.StandardButton.No
+            | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Yes,
+        )
+        if reply == QMessageBox.StandardButton.Yes:
+            file_path = self.host.init_manager.current_file_path
+            if not file_path or not file_path.lower().endswith(".pmeprj"):
+                self.host.io_manager.save_project_as()
+            else:
+                self.host.io_manager.save_project()
+            return not self.has_unsaved_changes
+        return reply == QMessageBox.StandardButton.No
+
+    if hasattr(MainWindowAppState, "check_unsaved_changes"):
+        patch_core(
+            MainWindowAppState, "check_unsaved_changes", patched_check_unsaved_changes
+        )
+
     def patched_set_state_from_data(self, state_data):
         _core_originals[(MainWindowAppState, "set_state_from_data")](self, state_data)
 
@@ -1782,13 +1811,14 @@ def apply_core_patches(main_window, context=None):
             )
 
     def patched_push_undo_state(self):
-        # Prevent recursion and checks based on both Manager and Host state
-        if getattr(self, "_is_restoring_state", False):
-            return
-        if getattr(self, "host", None) is not None and getattr(
-            self.host, "_is_restoring_state", False
-        ):
-            return
+        # The core's flag is is_restoring_state; the underscored name is kept
+        # for older hosts.
+        for owner in (self, getattr(self, "host", None)):
+            if owner is not None and (
+                getattr(owner, "is_restoring_state", False)
+                or getattr(owner, "_is_restoring_state", False)
+            ):
+                return
 
         # Resolve correct StateManager (which has get_current_state and data)
         # In V3, self might be EditActionsManager, which lacks these.
@@ -1827,6 +1857,7 @@ def apply_core_patches(main_window, context=None):
                 pos_y,
                 v.get("charge", 0),
                 v.get("radical", 0),
+                v.get("rs"),
             )
 
         bonds_data = {}
@@ -1846,6 +1877,10 @@ def apply_core_patches(main_window, context=None):
             "rs_bond_groups": curr_state.get("rs_bond_groups", {}),
             "rs_show_carbon": curr_state.get("rs_show_carbon", False),
             "rs_show_carbon_atoms": curr_state.get("rs_show_carbon_atoms", []),
+            "constraints_3d": curr_state.get("constraints_3d") or [],
+            "last_successful_optimization_method": curr_state.get(
+                "last_successful_optimization_method"
+            ),
         }
 
         last_comp = None
@@ -1864,6 +1899,7 @@ def apply_core_patches(main_window, context=None):
                         v["pos"][1],
                         v.get("charge", 0),
                         v.get("radical", 0),
+                        v.get("rs"),
                     )
                     for k, v in last_atoms.items()
                 },
@@ -1882,11 +1918,17 @@ def apply_core_patches(main_window, context=None):
                 "rs_bond_groups": last_bgroups,
                 "rs_show_carbon": last_state.get("rs_show_carbon", False),
                 "rs_show_carbon_atoms": last_state.get("rs_show_carbon_atoms", []),
+                "constraints_3d": last_state.get("constraints_3d") or [],
+                "last_successful_optimization_method": last_state.get(
+                    "last_successful_optimization_method"
+                ),
             }
 
         if not last_comp or current_comp != last_comp:
             state = copy.deepcopy(curr_state)
             self.undo_stack.append(state)
+            if len(self.undo_stack) > _UNDO_STACK_MAX_DEPTH:
+                del self.undo_stack[: len(self.undo_stack) - _UNDO_STACK_MAX_DEPTH]
             self.redo_stack.clear()
 
             target_obj = host if hasattr(host, "initialization_complete") else state_mgr
@@ -2012,6 +2054,8 @@ def apply_core_patches(main_window, context=None):
                 self.host.scene.setBackgroundBrush(original_background)
                 for item in selected_items:
                     item.setSelected(True)
+                if original_focus:
+                    original_focus.setFocus()
                 return None, None
 
             self.host.scene.setBackgroundBrush(original_background)
@@ -2149,7 +2193,7 @@ def apply_core_patches(main_window, context=None):
             reply = QMessageBox.question(
                 self.host,
                 "Choose Background",
-                'Do you want a transparent background?\n(Choose "No" to use the current background color)',
+                'Do you want a transparent background?\n(Choose "No" for a white background)',
                 QMessageBox.StandardButton.Yes
                 | QMessageBox.StandardButton.No
                 | QMessageBox.StandardButton.Cancel,
@@ -2280,7 +2324,7 @@ def apply_core_patches(main_window, context=None):
                         "2D Image copied to clipboard (Transparent).", 2000
                     )
 
-        # We'll add this to MainWindowEditActions so it's easily accessible via Ctrl+Shift+C
+        # We'll add this to MainWindowEditActions so it's easily accessible via Ctrl+Alt+C
         patch_core(
             MainWindowEditActions,
             "copy_2d_image_to_clipboard",
@@ -2463,7 +2507,8 @@ def apply_core_patches(main_window, context=None):
             # Try to find if shortcut already exists or just create a new action
             if getattr(self, "copy_2d_action", None) is None:
                 self.copy_2d_action = QAction("Copy 2D Image", self)
-                self.copy_2d_action.setShortcut(QKeySequence("Ctrl+Shift+C"))
+                # Ctrl+Shift+C is the core's Clear All; sharing it made both dead.
+                self.copy_2d_action.setShortcut(QKeySequence("Ctrl+Alt+C"))
                 self.copy_2d_action.triggered.connect(self.copy_2d_image_to_clipboard)
                 self.addAction(self.copy_2d_action)
 
