@@ -494,6 +494,13 @@ class ModeManager(QObject):
                     btn.clicked.connect(
                         lambda _, b=btn, act=action: self.on_tool_clicked(b, act)
                     )
+                    # The same options on a right-click, whichever tool is active
+                    btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+                    btn.customContextMenuRequested.connect(
+                        lambda pos, b=btn, t=name: self.show_tool_context_menu(
+                            b, t, pos
+                        )
+                    )
 
                 layout.addWidget(btn, row, col)
                 col += 1
@@ -1502,54 +1509,6 @@ class ModeManager(QObject):
             self.main_window.edit_actions_manager, "push_undo_state"
         ):
             self.main_window.edit_actions_manager.push_undo_state()
-
-    def add_tool(self, name, icon_name, tooltip):
-        # Create action for the group to manage exclusivity
-        action = self.action_group.addAction(name)
-        action.setIcon(create_reaction_icon(icon_name))
-        action.setToolTip(tooltip)
-        action.setCheckable(True)
-        action.setProperty("tool_name", icon_name)
-
-        # Create button for the toolbar to support popup menus
-        button = QToolButton(self.reaction_toolbar)
-        button.setDefaultAction(action)
-        button.setFixedSize(36, 36)
-
-        # Add Style Menu for relevant tools via Right Click
-        if icon_name in [
-            "arrow",
-            "arrow_eq",
-            "arrow_res",
-            "arrow_retro",
-            "arrow_no",
-            "curved_double",
-            "curved_fish",
-            "bracket",
-            "circle",
-            "plus",
-            "minus",
-            "text",
-            "line",
-            "line_curved",
-            "freehand",
-            "arrow_dashed",
-        ]:
-            button.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-            button.customContextMenuRequested.connect(
-                lambda pos, b=button, t=icon_name: self.show_tool_context_menu(
-                    b, t, pos
-                )
-            )
-
-        # Handle click to toggle menu if already active
-        # We need to know if it was active *before* the click.
-        button.pressed.connect(lambda: self.on_tool_pressed(icon_name))
-        button.clicked.connect(lambda: self.on_tool_clicked(button, icon_name))
-
-        button.triggered.connect(lambda act: self.on_action_triggered(act))
-        self.reaction_toolbar.addWidget(button)
-        return button
 
     def on_action_triggered(self, action):
         tool_name = action.property("tool_name")

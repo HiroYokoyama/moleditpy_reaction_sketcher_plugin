@@ -719,13 +719,29 @@ class TestPropertyToolbar:
 
 
 class TestTools:
-    def test_add_tool(self):
+    def test_right_click_on_a_toolbar_button_opens_its_options(self, monkeypatch):
+        """Regression: only a second left-click on the active tool opened them."""
+        buttons = []
+
+        class RecordedButton(FakeToolButton):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                buttons.append(self)
+
+        monkeypatch.setattr(mm_mod, "QToolButton", RecordedButton)
         mgr, mw, ctx = make_mm(with_toolbar=True)
-        button = mgr.add_tool("Line", "line", "Draw a line")
-        assert button is not None
-        assert any(
-            a.property("tool_name") == "line" for a in mgr.action_group.actions()
+        opened = []
+        monkeypatch.setattr(
+            mgr, "show_tool_context_menu", lambda b, t, pos: opened.append((b, t, pos))
         )
+        for button in buttons:
+            button.customContextMenuRequested.emit("pos")
+        names = [t for _, t, _ in opened]
+        assert {"bracket", "arrow", "text", "circle"} <= set(names)
+        assert "select" not in names
+        for button, name, pos in opened:
+            assert button._action.property("tool_name") == name
+            assert pos == "pos"
 
     def test_on_action_triggered_no_tool_name(self):
         mgr, mw, ctx = make_mm(with_toolbar=True)
